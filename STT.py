@@ -2,77 +2,175 @@ import pyaudio
 import speechmatics
 import sounddevice as sd
 import numpy as np
+from gtts import gTTS
+import io
 from speechmatics.models import ConnectionSettings, TranscriptionConfig, AudioSettings
 from speechmatics.client import WebsocketClient
+from pydub import AudioSegment
 
 # Your Speechmatics API key
 API_KEY = "REDACTED"
 LANGUAGE = "en"
 
-# Audio settings - adjusted for better quality
-CHUNK = 16384  # Increased for better context
+# Audio settings
+CHUNK = 4096  # Smaller chunk size for better stability
 FORMAT = pyaudio.paFloat32
-CHANNELS = 2
-RATE = 44100
+CHANNELS = 1  # Mono output
+RATE = 48000  # Standard sample rate
 
-class BlackHoleStream:
+class AudioSystem:
     def __init__(self):
-        # Find BlackHole device
+        self.p = pyaudio.PyAudio()
+        
+        # List all audio devices
+        print("\nAvailable Audio Devices:")
         devices = sd.query_devices()
-        self.blackhole_device = None
+        for i, device in enumerate(devices):
+            print(f"{i}: {device['name']} (in={device['max_input_channels']}, out={device['max_output_channels']})")
+        
+        self.input_stream = self.setup_input()
+        self.output_stream = self.setup_output()
+        
+        print("\nAudio system initialized")
+        
+        # Play test sound
+        self.play_test_sound()
+
+    def setup_input(self):
+        # Find BlackHole 2ch for input
+        devices = sd.query_devices()
+        blackhole_2ch = None
         for i, device in enumerate(devices):
             if 'BlackHole 2ch' in device['name']:
-                self.blackhole_device = i
-                print(f"Found BlackHole at index {i}")
+                blackhole_2ch = i
+                print(f"Found BlackHole 2ch (input) at index {i}")
                 break
         
-        if self.blackhole_device is None:
+        if blackhole_2ch is None:
             raise Exception("BlackHole 2ch not found!")
 
-        # Initialize PyAudio stream from BlackHole
-        self.p = pyaudio.PyAudio()
-        self.stream = self.p.open(
+        return self.p.open(
             format=FORMAT,
             channels=CHANNELS,
             rate=RATE,
             input=True,
-            input_device_index=self.blackhole_device,
+            input_device_index=blackhole_2ch,
             frames_per_buffer=CHUNK
         )
-        print("BlackHole audio capture initialized")
+
+    def setup_output(self):
+        # Find Aggregate Device for output
+        devices = sd.query_devices()
+        aggregate_device = None
+        for i, device in enumerate(devices):
+            if 'TreeHacks Audio' in device['name']:
+                aggregate_device = i
+                print(f"Found Aggregate Device (output) at index {i}")
+                break
+        
+        if aggregate_device is None:
+            raise Exception("Aggregate Device not found!")
+
+        # Verify device settings
+        device_info = self.p.get_device_info_by_index(aggregate_device)
+        print(f"\nOutput device info: {device_info}")
+        
+        return self.p.open(
+            format=FORMAT,
+            channels=CHANNELS,
+            rate=RATE,
+            output=True,
+            output_device_index=aggregate_device,
+            frames_per_buffer=CHUNK
+        )
 
     def read(self, size=-1):
         try:
-            data = self.stream.read(CHUNK, exception_on_overflow=False)
+            data = self.input_stream.read(CHUNK, exception_on_overflow=False)
             audio_data = np.frombuffer(data, dtype=np.float32)
             audio_data = audio_data.reshape(-1, CHANNELS)
-            
-            # Improved audio processing
             mono_data = audio_data.mean(axis=1)
-            # Normalize audio to reduce noise
             mono_data = np.clip(mono_data, -1.0, 1.0)
             return mono_data.tobytes()
         except Exception as e:
-            print(f"Error reading from BlackHole: {e}")
+            print(f"Error reading audio: {e}")
             return b''
 
+    def play_test_sound(self):
+        try:
+            print("\nPlaying test sound...")
+            
+            # Load and process audio carefully
+            audio = AudioSegment.from_mp3("notification.mp3")
+            
+            # Convert to exact specifications
+            audio = audio.set_frame_rate(RATE)
+            audio = audio.set_channels(CHANNELS)
+            audio = audio.set_sample_width(4)  # 32-bit float
+            
+            # Reduce volume significantly
+            audio = audio - 30  # Reduce by 30dB
+            
+            # Add fades and padding
+            audio = AudioSegment.silent(duration=100) + audio.fade_in(50).fade_out(50)
+            
+            # Normalize to prevent clipping
+            normalized = np.array(audio.get_array_of_samples()).astype(np.float32)
+            normalized = normalized / np.max(np.abs(normalized))
+            
+            print("Playing through Aggregate Device...")
+            self.output_stream.write(normalized.tobytes())
+            
+        except Exception as e:
+            print(f"Error playing test sound: {e}")
+
+    def speak(self, text):
+        try:
+            print(f"\n[SPEAKING] {text}")
+            tts = gTTS(text=text, lang='en')
+            fp = io.BytesIO()
+            tts.write_to_fp(fp)
+            fp.seek(0)
+            
+            # Process TTS audio carefully
+            audio = AudioSegment.from_mp3(fp)
+            audio = audio.set_frame_rate(RATE)
+            audio = audio.set_channels(CHANNELS)
+            audio = audio.set_sample_width(4)  # 32-bit float
+            
+            # Reduce volume and add fades
+            audio = audio - 30
+            audio = audio.fade_in(50).fade_out(50)
+            
+            # Normalize
+            normalized = np.array(audio.get_array_of_samples()).astype(np.float32)
+            normalized = normalized / np.max(np.abs(normalized))
+            
+            self.output_stream.write(normalized.tobytes())
+            
+        except Exception as e:
+            print(f"Error speaking: {e}")
+
     def close(self):
-        self.stream.stop_stream()
-        self.stream.close()
+        self.input_stream.stop_stream()
+        self.input_stream.close()
+        self.output_stream.stop_stream()
+        self.output_stream.close()
         self.p.terminate()
 
-def print_partial_transcript(msg):
+def print_transcript(msg, audio_system):
     transcript = msg.get('metadata', {}).get('transcript', '').strip()
-    if transcript and len(transcript) > 10:  # Only print longer phrases
-        print(f"\rPartial: {transcript}", end='', flush=True)
-
-def print_transcript(msg):
-    transcript = msg.get('metadata', {}).get('transcript', '').strip()
-    if transcript and len(transcript) > 10:  # Only print meaningful chunks
-        print(f"\n[FINAL] {transcript}")
-        print("-" * 80)
+    if transcript:
+        print(f"\n[HEARD] {transcript}")
+        
+        # More flexible trigger detection
+        if "assistant" in transcript.lower():
+            response = "I heard you! How can I help?"
+            audio_system.speak(response)
 
 def main():
+    audio_system = AudioSystem()
+    
     ws = WebsocketClient(
         ConnectionSettings(
             url="wss://eu2.rt.speechmatics.com/v2",
@@ -80,49 +178,43 @@ def main():
         )
     )
 
-    # Register handlers
+    # Add back the real-time transcription handlers
     ws.add_event_handler(
         event_name=speechmatics.models.ServerMessageType.AddPartialTranscript,
-        event_handler=print_partial_transcript
+        event_handler=lambda msg: print(f"\rPartial: {msg.get('metadata', {}).get('transcript', '')}", end='', flush=True)
     )
+    
     ws.add_event_handler(
         event_name=speechmatics.models.ServerMessageType.AddTranscript,
-        event_handler=print_transcript
+        event_handler=lambda msg: print_transcript(msg, audio_system)
     )
 
-    # Improved transcription config
+    # Configure for better real-time performance
     config = TranscriptionConfig(
         language=LANGUAGE,
-        enable_partials=True,
-        max_delay=5,
-        operating_point="enhanced",
-        diarization="speaker",
-        punctuation_overrides={
-            "permitted_marks": [".", ",", "?", "!", "-"]
-        },
-        enable_entities=True
+        enable_partials=True,  # Enable real-time transcripts
+        max_delay=2,           # Faster updates
+        operating_point="enhanced"  # Better accuracy
     )
 
-    # Optimized audio settings
     audio_settings = AudioSettings(
         sample_rate=RATE,
         chunk_size=CHUNK,
         encoding="pcm_f32le"
     )
-
-    audio_stream = BlackHoleStream()
     
-    print("Starting enhanced transcription from BlackHole... (Press Ctrl+C to stop)")
-    print("=" * 80)
+    print("\nStarting transcription... (Press Ctrl+C to stop)")
+    print("Say 'Hey Assistant' to trigger a response!")
+    print("=" * 50)
     
     try:
-        ws.run_synchronously(audio_stream, config, audio_settings)
+        ws.run_synchronously(audio_system, config, audio_settings)
     except KeyboardInterrupt:
-        print("\nTranscription stopped by user")
+        print("\nStopping...")
     except Exception as e:
-        print(f"\nError occurred: {e}")
+        print(f"\nError: {e}")
     finally:
-        audio_stream.close()
+        audio_system.close()
 
 if __name__ == "__main__":
     main() 
