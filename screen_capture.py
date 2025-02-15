@@ -1,6 +1,5 @@
 import cv2
 import numpy as np
-import time
 from Quartz import (
     CGWindowListCreateImage,
     CGRectNull,
@@ -14,12 +13,12 @@ from Quartz import (
     CGImageGetBytesPerRow
 )
 
-class ScreenRecorder:
-    def __init__(self, output_file='output.mp4', fps=30.0):
-        self.output_file = output_file
+class ScreenCapture:
+    def __init__(self, width=1280, height=720, fps=30.0):
+        self.width = width
+        self.height = height
         self.fps = fps
-        self.recording = False
-        self.writer = None
+        self.running = False
 
     def capture_frame(self):
         try:
@@ -48,70 +47,49 @@ class ScreenRecorder:
                 
             data = np.frombuffer(data, dtype=np.uint8)
             data = data.reshape(height, bytes_per_row // bytes_per_pixel, bytes_per_pixel)
-            data = data[:, :width]
+            frame = cv2.cvtColor(data[:, :width], cv2.COLOR_RGBA2RGB)
             
-            # Convert from RGBA to RGB
-            frame = cv2.cvtColor(data, cv2.COLOR_RGBA2RGB)
+            # Adjusted crop parameters
+            height_margin_top = int(height * 0.16)     # Start 25% from top
+            height_margin_bottom = int(height * 0.96)   # End at 75% height
+            left_start = int(width * 0.02)             # Start almost at left edge
+            left_end = int(width * 0.33)               # Take only 20% of width
             
-            # Calculate crop dimensions for left side of screen
-            start_x = int(width * 0.02)    # Start 2% from left
-            end_x = int(width * 0.35)      # Capture 35% of width
-            top_margin = int(height * 0.15) # Start 15% from top
-            bottom_margin = int(height * 0.02) # 2% from bottom
+            # Crop the frame with new dimensions
+            left_frame = frame[height_margin_top:height_margin_bottom, left_start:left_end]
             
-            # Crop the frame
-            frame = frame[top_margin:height-bottom_margin, start_x:end_x]
+            # Resize to a larger preview size
+            output_frame = cv2.resize(left_frame, (600, 1080))  # Made preview window bigger
             
-            return frame
+            return output_frame
             
         except Exception as e:
             print(f"Frame capture error: {e}")
             return None
 
-    def start_recording(self):
-        print("Starting screen recording...")
-        self.recording = True
-        
-        # Get first frame to setup video writer
-        first_frame = self.capture_frame()
-        if first_frame is None:
-            print("Failed to capture initial frame")
-            return
-            
-        height, width = first_frame.shape[:2]
-        self.writer = cv2.VideoWriter(
-            self.output_file,
-            cv2.VideoWriter_fourcc(*'mp4v'),
-            self.fps,
-            (width, height)
-        )
+    def start(self):
+        print("Starting screen capture...")
+        self.running = True
         
         try:
-            while self.recording:
+            while self.running:
                 frame = self.capture_frame()
                 if frame is not None:
-                    self.writer.write(frame)
-                time.sleep(1/self.fps)  # Control frame rate
-                
+                    # Show preview window
+                    cv2.imshow('Screen Capture', frame)
+                    
+                    # Press 'q' to quit
+                    if cv2.waitKey(1) & 0xFF == ord('q'):
+                        break
+                    
         except KeyboardInterrupt:
-            print("\nRecording stopped by user")
+            print("\nCapture stopped by user")
         finally:
-            self.stop_recording()
-
-    def stop_recording(self):
-        self.recording = False
-        if self.writer:
-            self.writer.release()
-        print("Recording saved to", self.output_file)
+            cv2.destroyAllWindows()
 
 def main():
-    recorder = ScreenRecorder(output_file='screen_recording.mp4', fps=30.0)
-    try:
-        recorder.start_recording()
-    except KeyboardInterrupt:
-        print("\nStopping recording...")
-    finally:
-        recorder.stop_recording()
+    capture = ScreenCapture()
+    capture.start()
 
 if __name__ == "__main__":
     main() 

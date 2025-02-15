@@ -94,13 +94,13 @@ def main():
     config = TranscriptionConfig(
         language=LANGUAGE,
         enable_partials=True,
-        max_delay=5,  # Increased for better sentence completion
-        operating_point="enhanced",  # Use enhanced model
-        diarization="speaker",  # Enable speaker detection
+        max_delay=5,
+        operating_point="enhanced",
+        diarization="speaker",
         punctuation_overrides={
             "permitted_marks": [".", ",", "?", "!", "-"]
         },
-        enable_entities=True  # Better entity recognition
+        enable_entities=True
     )
 
     # Optimized audio settings
