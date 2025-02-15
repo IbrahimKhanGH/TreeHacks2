@@ -101,7 +101,7 @@ class AudioSystem:
             print("\nPlaying test sound...")
             
             # Load and process audio carefully
-            audio = AudioSegment.from_mp3("notification.mp3")
+            audio = AudioSegment.from_mp3("goofy-ahh-car-horn-sound-effect.mp3")
             
             # Convert to exact specifications
             audio = audio.set_frame_rate(RATE)
@@ -159,11 +159,16 @@ class AudioSystem:
         self.p.terminate()
 
 def print_transcript(msg, audio_system):
-    transcript = msg.get('metadata', {}).get('transcript', '').strip()
+    metadata = msg.get('metadata', {})
+    transcript = metadata.get('transcript', '').strip()
+    speaker = metadata.get('speaker', '')
+    
     if transcript:
-        print(f"\n[HEARD] {transcript}")
+        # Format speaker label if available
+        speaker_label = f"[SPEAKER {speaker}]" if speaker else "[FINAL]"
+        print(f"\n{speaker_label} {transcript}")
         
-        # More flexible trigger detection
+        # Trigger detection
         if "assistant" in transcript.lower():
             response = "I heard you! How can I help?"
             audio_system.speak(response)
@@ -178,10 +183,14 @@ def main():
         )
     )
 
-    # Add back the real-time transcription handlers
+    # Event handlers with speaker detection
     ws.add_event_handler(
         event_name=speechmatics.models.ServerMessageType.AddPartialTranscript,
-        event_handler=lambda msg: print(f"\rPartial: {msg.get('metadata', {}).get('transcript', '')}", end='', flush=True)
+        event_handler=lambda msg: print(
+            f"\rPartial: {msg.get('metadata', {}).get('transcript', '')}", 
+            end='', 
+            flush=True
+        )
     )
     
     ws.add_event_handler(
@@ -189,12 +198,17 @@ def main():
         event_handler=lambda msg: print_transcript(msg, audio_system)
     )
 
-    # Configure for better real-time performance
+    # Configuration with speaker diarization
     config = TranscriptionConfig(
         language=LANGUAGE,
-        enable_partials=True,  # Enable real-time transcripts
-        max_delay=2,           # Faster updates
-        operating_point="enhanced"  # Better accuracy
+        enable_partials=True,
+        max_delay=2,
+        operating_point="enhanced",
+        diarization="speaker",  # Enable speaker detection
+        diarization_config={
+            "min_speakers": 1,
+            "max_speakers": 2
+        }
     )
 
     audio_settings = AudioSettings(
