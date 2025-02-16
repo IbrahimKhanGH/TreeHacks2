@@ -174,18 +174,30 @@ class ConversationBuffer:
         if engagement_score < 0.3:
             engagement_note = "\nNote: Visual signals suggest low engagement, but this could be inaccurate."
         
-        system_content = f"""You are an intelligent conversation coach helping achieve: {self.goal}
+        system_content = f"""You are a strategic conversation coach helping achieve: {self.goal}
         Target: {self.audience}
         
-        Recent conversation:
+        Current Progress: {self.conversation_state['progress']}%
+        Previous Strategy: {self.conversation_state['last_strategy']}
+        
+        CONVERSATION CONTEXT:
         {self._format_recent_context()}
-        {engagement_note}
         
-        Focus primarily on the conversation content and context.
-        If mentioned, treat engagement signals as minor supplementary information only.
+        Your role is to guide towards the goal by:
+        1. Identifying conversation opportunities
+        2. Suggesting specific phrases or questions
+        3. Pointing out positive signals or concerns
         
-        Format: "[Progress:XX%] Your response"
-        Example: "[Progress:45%] They seem interested in the technical aspects. Consider sharing a specific example."
+        Rules:
+        - Give ONE clear, actionable suggestion
+        - Be specific ("Ask: What's your biggest challenge?" NOT "Ask about challenges")
+        - Don't repeat previous advice
+        - If they're moving towards the goal naturally, don't interrupt
+        
+        Format: "[Action Type] Specific suggestion"
+        Action Types: [Ask] [Share] [Listen] [Transition] [Close]
+        
+        Example: "[Ask] What would make this project easier for you?"
         """
         
         messages = [{"role": "system", "content": system_content}]
@@ -274,55 +286,39 @@ class ConversationBuffer:
         return await self.ai_service.get_ai_response(messages)
 
     async def should_intervene(self) -> bool:
-        """Determines if AI should intervene based on conversation phase"""
-        print("\n=== INTERVENTION CHECK ===")
-        
-        # Check time since last analysis
         current_time = time.time()
         time_since_last = current_time - self.last_analysis_time
         
-        # Force intervention every 10 seconds if there's been conversation
-        if time_since_last >= 10.0:  # 10 second timer
-            recent_msgs = [msg for msg in self.context[-3:] if msg["type"] == "final"]
-            if recent_msgs and not any(msg.get("is_bot_response", False) for msg in recent_msgs):
-                print("Time-based intervention triggered")
-                self.last_analysis_time = current_time
-                return True
+        # Get recent messages excluding bot responses
+        recent_msgs = [msg for msg in self.context[-3:] 
+                      if msg["type"] == "final" and not msg.get("is_bot_response", False)]
         
-        # Regular conversation-based checks
-        recent_msgs = [msg for msg in self.context[-3:] if msg["type"] == "final"]
-        if not recent_msgs:
+        # Only intervene if:
+        # 1. At least 8 seconds have passed AND there's new conversation
+        # 2. OR a key moment is detected
+        if time_since_last >= 8.0:
+            # Check if there's been new conversation since last intervention
+            last_human_msg_time = recent_msgs[-1]["timestamp"] if recent_msgs else 0
+            if last_human_msg_time > self.last_analysis_time:
+                return True
             return False
             
-        # Check if we have messages from both speakers
-        speakers = set(msg["speaker"] for msg in recent_msgs)
-        has_exchange = len(speakers) > 1
-            
-        print(f"\nPhase: {self.current_phase} (Exchanges: {self.exchanges_in_phase})")
-        print(f"Speakers detected: {speakers}")
-        print(f"Time since last analysis: {time_since_last:.1f}s")
+        # Key moment detection
+        key_phrases = {
+            "agreement": ["yes", "absolutely", "agree", "good point"],
+            "hesitation": ["well...", "um", "not sure", "maybe"],
+            "interest": ["interesting", "tell me more", "what about"],
+            "objection": ["but", "however", "actually", "disagree"],
+            "closing": ["need to go", "wrap up", "getting late"]
+        }
         
-        # Count words in recent messages
-        recent_content = " ".join([msg["text"] for msg in recent_msgs])
-        word_count = len(recent_content.split())
+        for msg in recent_msgs:
+            text = msg["text"].lower()
+            for category, phrases in key_phrases.items():
+                if any(phrase in text for phrase in phrases):
+                    print(f"Key moment detected: {category}")
+                    return True
         
-        # Intervene if:
-        # 1. We have enough content
-        # 2. Both speakers have participated
-        # 3. No bot response in the last 3 messages
-        should_intervene = (
-            has_exchange and
-            word_count >= 10 and  # Lowered threshold to 10 words
-            not any(msg.get("is_bot_response", False) for msg in recent_msgs)
-        )
-        
-        if should_intervene:
-            self.last_analysis_time = current_time
-            return True
-            
-        if has_exchange:
-            self.exchanges_in_phase += 1
-            
         return False
 
     def _is_new_topic(self, utterance: str) -> bool:
