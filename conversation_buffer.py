@@ -51,7 +51,9 @@ class ConversationBuffer:
             "positive_signals": [],
             "last_strategy": None,
             "successful_angles": [],
-            "progress": 0
+            "progress": 0,
+            "completion_signals": 0,  # Track how many completion indicators we've seen
+            "max_suggestions": 5      # Limit total suggestions
         }
         self.conversation_history = []
         self.conversation_phases = {
@@ -172,7 +174,7 @@ class ConversationBuffer:
         
         # Only mention engagement if it's very low
         if engagement_score < 0.3:
-            engagement_note = "\nNote: Visual signals suggest low engagement, but this could be inaccurate."
+            engagement_note = "\nNote: Visual signals suggest low engagement."
         
         system_content = f"""You are a strategic conversation coach helping achieve: {self.goal}
         Target: {self.audience}
@@ -244,6 +246,15 @@ class ConversationBuffer:
             self.audio_output.speak(response, self.audio_system)
             self.last_analysis_time = time.time()
         
+        # Check completion conditions
+        if self._should_end_conversation():
+            closing_message = "[Close] Great progress! We've achieved the goal. This is a good place to wrap up."
+            print("\n=== CONVERSATION COMPLETE ===")
+            print(f"Final Progress: {self.conversation_state['progress']}%")
+            self.audio_output.speak(closing_message, self.audio_system)
+            await self.cleanup()
+            return
+
         print("=" * 50)
 
     async def initialize_conversation(self):
@@ -385,3 +396,41 @@ class ConversationBuffer:
         if self.screen_capture_task:
             self.screen_capture.stop()
             await self.screen_capture_task
+
+    def _should_end_conversation(self) -> bool:
+        """Determine if the conversation should naturally end"""
+        state = self.conversation_state
+        
+        # End conditions:
+        if (
+            # Progress is complete
+            state["progress"] >= 95 or
+            
+            # Too many suggestions given
+            len(self.ai_suggestions) >= state["max_suggestions"] or
+            
+            # Multiple completion signals detected
+            state["completion_signals"] >= 3 or
+            
+            # Strong resistance detected
+            len(state["resistance_signals"]) > 5
+        ):
+            return True
+        
+        # Check recent messages for natural endings
+        recent_msgs = [msg for msg in self.context[-3:] 
+                      if msg["type"] == "final" and not msg.get("is_bot_response", False)]
+                  
+        completion_phrases = [
+            "thanks for discussing",
+            "need to go",
+            "let's continue later",
+            "wrap this up",
+            "good talk"
+        ]
+        
+        for msg in recent_msgs:
+            if any(phrase in msg["text"].lower() for phrase in completion_phrases):
+                state["completion_signals"] += 1
+            
+        return False

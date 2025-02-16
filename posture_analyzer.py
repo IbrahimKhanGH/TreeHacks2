@@ -2,6 +2,7 @@ import cv2
 import mediapipe as mp
 import numpy as np
 from posture_recognizer import PostureRecognizer
+import time
 
 class PostureAnalyzer:
     def __init__(self):
@@ -19,9 +20,16 @@ class PostureAnalyzer:
         """Start the analysis loop"""
         print("Starting posture analysis...")
         self.running = True
+        start_time = time.time()
+        max_duration = 30  # 30 seconds maximum duration
         
         try:
             while self.running:
+                # Check if maximum duration exceeded
+                if time.time() - start_time > max_duration:
+                    print("Maximum analysis duration reached")
+                    break
+                    
                 ret, frame = self.cap.read()
                 if not ret:
                     print("Failed to grab frame from camera")
@@ -36,10 +44,10 @@ class PostureAnalyzer:
                 # Draw debug visualization
                 debug_frame = self.recognizer.draw_debug(frame)
                 
-                # Add posture text to frame
+                # Add posture text to frame - update wording to be more positive
                 cv2.putText(
                     debug_frame,
-                    f"Posture: {posture}",
+                    f"Facing: {posture.replace('away', 'towards')}",  # Replace negative wording
                     (10, 30),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     1,

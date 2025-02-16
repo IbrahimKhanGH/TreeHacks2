@@ -6,18 +6,13 @@ from conversation_buffer import ConversationBuffer
 def main():
     """Main program entry point"""
     # Get conversation context
+    print("\n=== CONVERSATION SETUP ===")
     goal = input("What's your goal for this conversation? ")
-    print("\nTell me about who you're speaking with:")
-    audience = input("Their role (e.g., interviewer, classmate, coworker): ")
-    relationship = input("Your relationship (e.g., just met, known for years): ")
-    context = input("Relevant context (e.g., they control project funding, stressed about deadlines): ")
-    
-    # Combine audience info
-    audience_info = f"{audience} | {relationship} | {context}"
+    context = input("\nAny other relevant context? (relationship, background, current situation, etc.)\n> ")
     
     # Initialize systems
     audio_system = AudioSystem()
-    conversation = ConversationBuffer(goal=goal, audience=audience_info, audio_system=audio_system)
+    conversation = ConversationBuffer(goal=goal, audience=context, audio_system=audio_system)
     
     # Generate and play opening message
     print("\nGenerating opening message...")
