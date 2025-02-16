@@ -1,5 +1,7 @@
 import cv2
 import numpy as np
+import os
+import time
 from Quartz import (
     CGWindowListCreateImage,
     CGRectNull,
@@ -12,6 +14,7 @@ from Quartz import (
     CGDataProviderCopyData,
     CGImageGetBytesPerRow
 )
+import pyvirtualcam
 
 class ScreenCapture:
     """
@@ -33,6 +36,7 @@ class ScreenCapture:
         self.height = height
         self.fps = fps
         self.running = False
+        self.cam = None
 
         # Crop parameters as percentages of screen
         self.CROP_TOP = 0.16      # Start 16% from top
@@ -43,6 +47,8 @@ class ScreenCapture:
         # Output dimensions for preview
         self.PREVIEW_WIDTH = 600
         self.PREVIEW_HEIGHT = 1080
+        
+        print("ScreenCapture initialized with dimensions:", width, "x", height)
 
     def capture_frame(self):
         """
@@ -52,7 +58,8 @@ class ScreenCapture:
             numpy.ndarray: Processed frame ready for analysis, or None if capture fails
         """
         try:
-            # Capture full screen using Quartz
+            # Capture full screen
+            print("Attempting to capture screen...")
             screenshot = CGWindowListCreateImage(
                 CGRectNull,
                 kCGWindowListOptionOnScreenOnly,
@@ -61,9 +68,12 @@ class ScreenCapture:
             )
             
             if screenshot is None:
+                print("Failed to capture screen - screenshot is None")
                 return None
+                
+            print("Screen captured successfully")
             
-            # Convert Quartz image to numpy array
+            # Convert to numpy array
             width = int(CGImageGetWidth(screenshot))
             height = int(CGImageGetHeight(screenshot))
             bytes_per_row = int(CGImageGetBytesPerRow(screenshot))
@@ -73,8 +83,9 @@ class ScreenCapture:
             data = CGDataProviderCopyData(data_provider)
             
             if data is None:
+                print("Failed to get image data")
                 return None
-            
+                
             # Process image data
             data = np.frombuffer(data, dtype=np.uint8)
             data = data.reshape(height, bytes_per_row // bytes_per_pixel, bytes_per_pixel)
@@ -86,35 +97,45 @@ class ScreenCapture:
             left_start = int(width * self.CROP_LEFT)
             left_end = int(width * self.CROP_RIGHT)
             
-            # Crop frame to focus on video call participant
+            # Crop frame
             left_frame = frame[height_margin_top:height_margin_bottom, left_start:left_end]
             
-            # Resize for preview window
+            # Resize for preview
             output_frame = cv2.resize(left_frame, (self.PREVIEW_WIDTH, self.PREVIEW_HEIGHT))
+            print("Frame processed successfully")
             
             return output_frame
             
         except Exception as e:
-            print(f"Frame capture error: {e}")
+            print(f"Detailed capture error: {str(e)}")
+            import traceback
+            traceback.print_exc()
             return None
 
     def start(self):
-        """
-        Starts continuous frame capture and display.
-        Can be stopped by pressing 'q' or Ctrl+C.
-        """
+        """Starts continuous frame capture and streams to virtual camera"""
         print("Starting screen capture...")
         self.running = True
         
         try:
-            while self.running:
-                frame = self.capture_frame()
-                if frame is not None:
-                    cv2.imshow('Screen Capture', frame)
-                    
-                    # Check for 'q' key press to quit
-                    if cv2.waitKey(1) & 0xFF == ord('q'):
-                        break
+            # Initialize virtual camera
+            with pyvirtualcam.Camera(width=self.PREVIEW_WIDTH, 
+                                   height=self.PREVIEW_HEIGHT, 
+                                   fps=20) as cam:
+                print(f'Virtual camera created: {cam.device}')
+                
+                while self.running:
+                    frame = self.capture_frame()
+                    if frame is not None:
+                        # Convert to RGB format required by pyvirtualcam
+                        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                        cam.send(frame_rgb)
+                        cam.sleep_until_next_frame()
+                        
+                        # Optional preview window
+                        cv2.imshow('Screen Capture Preview', frame)
+                        if cv2.waitKey(1) & 0xFF == ord('q'):
+                            break
                     
         except KeyboardInterrupt:
             print("\nCapture stopped by user")
@@ -124,9 +145,11 @@ class ScreenCapture:
     def stop(self):
         """Stops the screen capture process"""
         self.running = False
+        cv2.destroyAllWindows()
 
 def main():
     """Main entry point for testing screen capture"""
+    print("Testing screen capture...")
     capture = ScreenCapture()
     capture.start()
 

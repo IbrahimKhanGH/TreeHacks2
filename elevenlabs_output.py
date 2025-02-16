@@ -36,7 +36,13 @@ class ElevenLabsOutput:
                 text=text,
                 voice="Rachel",
                 model="eleven_monolingual_v1",  # Faster model
-                optimize_streaming_latency=4  # Max optimization
+                optimize_streaming_latency=4,    # Max optimization
+                voice_settings={
+                    "stability": 0.5,           # Lower stability for faster speech
+                    "similarity_boost": 0.5,     # Lower similarity for faster processing
+                    "style": 0.0,               # Neutral style for speed
+                    "speaking_rate": 1.5        # Speed up speech (1.0 is normal, 2.0 is double)
+                }
             )
             
             # Convert generator to bytes
@@ -47,13 +53,18 @@ class ElevenLabsOutput:
             
             # Process audio
             audio_segment = AudioSegment.from_mp3(fp)
+            
+            # Speed up the audio by modifying the frame rate
+            audio_segment = audio_segment.speedup(playback_speed=1.2)  # 20% faster
+            
+            # Set audio properties
             audio_segment = audio_segment.set_frame_rate(48000)
             audio_segment = audio_segment.set_channels(1)
             audio_segment = audio_segment.set_sample_width(4)
             
-            # Reduce volume and add fades
+            # Reduce volume and add shorter fades
             audio_segment = audio_segment - 30
-            audio_segment = audio_segment.fade_in(50).fade_out(50)
+            audio_segment = audio_segment.fade_in(20).fade_out(20)  # Shorter fades
             
             # Normalize
             normalized = np.array(audio_segment.get_array_of_samples()).astype(np.float32)

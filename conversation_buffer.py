@@ -5,6 +5,8 @@ import os
 from dotenv import load_dotenv
 from ai_service import AIService
 from elevenlabs_output import ElevenLabsOutput
+from screen_capture import ScreenCapture
+from posture_recognizer import PostureRecognizer
 
 # Load environment variables
 load_dotenv()
@@ -81,8 +83,12 @@ class ConversationBuffer:
         }
         self.exchanges_in_phase = 0
         
-        # Remove the async initialization
-        # We'll call it explicitly from main.py
+        # Add screen capture initialization
+        self.screen_capture = ScreenCapture()
+        self.screen_capture_task = None
+
+        # Initialize posture recognizer
+        self.recognizer = PostureRecognizer()
 
     def add_partial(self, text: str, speaker: str):
         """
@@ -159,45 +165,34 @@ class ConversationBuffer:
     async def analyze_conversation(self):
         """Analyzes conversation and outputs audio response"""
         print("\n=== CONVERSATION ANALYSIS DEBUG ===")
-        print(f"Current thread: {self.current_thread}")
-        print(f"Last analysis: {time.time() - self.last_analysis_time:.2f}s ago")
         
-        if self.current_thread:
-            system_content = f"""You are helping achieve: {self.goal}
-            Target: {self.audience}
-            
-            Recent conversation:
-            {self._format_recent_context()}
-            
-            Give ONE natural response:
-            - Keep it casual
-            - No prefixes like "Start with" or "Try"
-            - Just the actual words to say
-            
-            Format: "[Progress:XX%] [your actual words]"
-            """
-        else:
-            recent = self._format_recent_context()
-            system_content = f"""You are an elite conversation strategist helping achieve: {self.goal}
-            Current progress: {self.conversation_state.get('progress', 0)}%
-            
-            Give TWO moves:
-            1. How to open naturally
-            2. What to transition to next
-            
-            Format: "Start with [opener], then lead to [next move]"
-            Keep under 15 words total."""
+        # Get engagement score but don't rely on it heavily
+        engagement_score = self.recognizer.get_engagement_score()
+        engagement_note = ""
         
-        # Prepare messages for AI
-        messages = [
-            {"role": "system", "content": system_content}
-        ]
-
+        # Only mention engagement if it's very low
+        if engagement_score < 0.3:
+            engagement_note = "\nNote: Visual signals suggest low engagement, but this could be inaccurate."
+        
+        system_content = f"""You are an intelligent conversation coach helping achieve: {self.goal}
+        Target: {self.audience}
+        
+        Recent conversation:
+        {self._format_recent_context()}
+        {engagement_note}
+        
+        Focus primarily on the conversation content and context.
+        If mentioned, treat engagement signals as minor supplementary information only.
+        
+        Format: "[Progress:XX%] Your response"
+        Example: "[Progress:45%] They seem interested in the technical aspects. Consider sharing a specific example."
+        """
+        
+        messages = [{"role": "system", "content": system_content}]
+        
         # Add recent context
         recent_context = [msg for msg in self.context[-5:] if msg["type"] == "final"]
-        print("\nRecent context:")
         for msg in recent_context:
-            print(f"- [{msg['speaker']}]: {msg['text']}")
             messages.append({
                 "role": "user",
                 "content": f"[{msg['speaker']}] {msg['text']}"
@@ -282,26 +277,52 @@ class ConversationBuffer:
         """Determines if AI should intervene based on conversation phase"""
         print("\n=== INTERVENTION CHECK ===")
         
+        # Check time since last analysis
+        current_time = time.time()
+        time_since_last = current_time - self.last_analysis_time
+        
+        # Force intervention every 10 seconds if there's been conversation
+        if time_since_last >= 10.0:  # 10 second timer
+            recent_msgs = [msg for msg in self.context[-3:] if msg["type"] == "final"]
+            if recent_msgs and not any(msg.get("is_bot_response", False) for msg in recent_msgs):
+                print("Time-based intervention triggered")
+                self.last_analysis_time = current_time
+                return True
+        
+        # Regular conversation-based checks
         recent_msgs = [msg for msg in self.context[-3:] if msg["type"] == "final"]
         if not recent_msgs:
             return False
             
-        current_utterance = " ".join([msg["text"] for msg in recent_msgs])
+        # Check if we have messages from both speakers
+        speakers = set(msg["speaker"] for msg in recent_msgs)
+        has_exchange = len(speakers) > 1
+            
         print(f"\nPhase: {self.current_phase} (Exchanges: {self.exchanges_in_phase})")
+        print(f"Speakers detected: {speakers}")
+        print(f"Time since last analysis: {time_since_last:.1f}s")
         
-        # Phase-specific triggers
-        phase = self.conversation_phases[self.current_phase]
-        phase_complete = (
-            self.exchanges_in_phase >= phase["min_exchanges"] and
-            any(trigger in current_utterance.lower() for trigger in phase["triggers"])
+        # Count words in recent messages
+        recent_content = " ".join([msg["text"] for msg in recent_msgs])
+        word_count = len(recent_content.split())
+        
+        # Intervene if:
+        # 1. We have enough content
+        # 2. Both speakers have participated
+        # 3. No bot response in the last 3 messages
+        should_intervene = (
+            has_exchange and
+            word_count >= 10 and  # Lowered threshold to 10 words
+            not any(msg.get("is_bot_response", False) for msg in recent_msgs)
         )
         
-        if phase_complete:
-            self.current_phase = self._get_next_phase()
-            self.exchanges_in_phase = 0
+        if should_intervene:
+            self.last_analysis_time = current_time
             return True
             
-        self.exchanges_in_phase += 1
+        if has_exchange:
+            self.exchanges_in_phase += 1
+            
         return False
 
     def _is_new_topic(self, utterance: str) -> bool:
@@ -310,8 +331,19 @@ class ConversationBuffer:
         return any(indicator in utterance.lower() for indicator in topic_indicators)
 
     async def start_conversation(self):
-        """Starts the conversation with strategic opening"""
-        await self.initialize_conversation() 
+        """Starts the conversation with strategic opening and screen recording"""
+        # Start screen capture in a separate task
+        self.screen_capture_task = asyncio.create_task(self._run_screen_capture())
+        
+        # Initialize conversation as before
+        await self.initialize_conversation()
+
+    async def _run_screen_capture(self):
+        """Runs screen capture in an async context"""
+        try:
+            await asyncio.get_event_loop().run_in_executor(None, self.screen_capture.start)
+        except Exception as e:
+            print(f"Screen capture error: {e}")
 
     def _format_recent_context(self) -> str:
         """Format recent context for AI prompt"""
@@ -350,3 +382,10 @@ class ConversationBuffer:
                 phase["complete"] = False
             next_phase = "greeting"
         return next_phase
+
+    # Add cleanup method
+    async def cleanup(self):
+        """Cleanup resources when conversation ends"""
+        if self.screen_capture_task:
+            self.screen_capture.stop()
+            await self.screen_capture_task
