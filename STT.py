@@ -21,7 +21,7 @@ API_KEY = os.getenv('SPEECHMATICS_API_KEY')
 LANGUAGE = "en"
 
 # Audio Configuration Constants
-CHUNK = 4096      # Buffer size for audio processing
+CHUNK = 512      # Buffer size for audio processing
 FORMAT = pyaudio.paFloat32  # 32-bit float audio format
 CHANNELS = 1      # Mono audio
 RATE = 48000      # Sample rate in Hz
@@ -39,7 +39,6 @@ class AudioSystem:
         self.input_stream = self.setup_input()
         self.output_stream = self.setup_output()
         print("\nAudio system initialized")
-        self.play_test_sound()
 
     def _list_available_devices(self):
         """Lists all available audio devices for debugging"""
@@ -180,10 +179,26 @@ class AudioSystem:
         try:
             data = self.input_stream.read(CHUNK, exception_on_overflow=False)
             audio_data = np.frombuffer(data, dtype=np.float32)
+            
+            # Add debug logging
+            if np.max(np.abs(audio_data)) > 0.01:  # Check if there's significant audio
+                print("Receiving audio input...")
+            
             return audio_data.tobytes()
         except Exception as e:
             print(f"Error reading from input stream: {e}")
             return b''
+
+    async def start_greeting(self, conversation):
+        """
+        Plays an AI-generated greeting based on conversation context
+        """
+        try:
+            print("\nGenerating conversation starter...")
+            # Use start_conversation instead of generate_opening
+            await conversation.start_conversation()
+        except Exception as e:
+            print(f"Error generating greeting: {e}")
 
 def print_transcript(msg, audio_system, conversation):
     # Check if this is a final transcript
@@ -233,10 +248,15 @@ def main():
     goal = input("What's your goal for this conversation? ")
     audience = input("Who will you be speaking with? (e.g., interviewer, client, friend): ")
     
-    # Initialize conversation buffer with both goal and audience
+    # Initialize audio and conversation systems
     audio_system = AudioSystem()
     conversation = ConversationBuffer(goal=goal, audience=audience, audio_system=audio_system)
     
+    # Generate and play opening message before starting transcription
+    print("\nGenerating opening message...")
+    asyncio.run(conversation.start_conversation())
+    
+    # Setup Speechmatics client
     ws = WebsocketClient(
         ConnectionSettings(
             url="wss://eu2.rt.speechmatics.com/v2",
@@ -244,7 +264,7 @@ def main():
         )
     )
 
-    # Fix the event handlers
+    # Add event handlers for transcription
     ws.add_event_handler(
         event_name=speechmatics.models.ServerMessageType.AddPartialTranscript,
         event_handler=lambda msg: print_transcript(msg, audio_system, conversation)
@@ -255,7 +275,7 @@ def main():
         event_handler=lambda msg: print_transcript(msg, audio_system, conversation)
     )
 
-    # Configuration with speaker diarization for Real-Time Transcription
+    # Configure transcription settings
     config = TranscriptionConfig(
         language=LANGUAGE,
         enable_partials=True,
@@ -263,7 +283,7 @@ def main():
         operating_point="enhanced",
         diarization="speaker",
         speaker_diarization_config={
-            "max_speakers": 2  # Only this parameter is allowed for real-time
+            "max_speakers": 2
         }
     )
 
