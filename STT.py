@@ -204,9 +204,16 @@ def print_transcript(msg, audio_system, conversation):
     
     # Handle partial transcripts
     if not is_final:
+        # Only print new partials if they're significantly different
+        if hasattr(print_transcript, 'last_partial') and transcript.startswith(print_transcript.last_partial):
+            return
+        print_transcript.last_partial = transcript
         print(f"\nPartial: {transcript}")
         return
         
+    # Reset partial tracking on finals
+    print_transcript.last_partial = ""
+    
     # For final transcripts, process each word to ensure correct speaker
     final_text = transcript
     if results:
@@ -222,11 +229,13 @@ def print_transcript(msg, audio_system, conversation):
 
 def main():
     """Main program entry point"""
-    # Get the conversation goal
+    # Get conversation context
     goal = input("What's your goal for this conversation? ")
-    conversation = ConversationBuffer(goal=goal)
+    audience = input("Who will you be speaking with? (e.g., interviewer, client, friend): ")
     
+    # Initialize conversation buffer with both goal and audience
     audio_system = AudioSystem()
+    conversation = ConversationBuffer(goal=goal, audience=audience, audio_system=audio_system)
     
     ws = WebsocketClient(
         ConnectionSettings(
@@ -254,7 +263,7 @@ def main():
         operating_point="enhanced",
         diarization="speaker",
         speaker_diarization_config={
-            "max_speakers": 2
+            "max_speakers": 2  # Only this parameter is allowed for real-time
         }
     )
 
