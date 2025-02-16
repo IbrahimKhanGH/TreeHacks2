@@ -1,13 +1,10 @@
-from openai import AsyncOpenAI
 import asyncio
 import time
 from typing import List, Dict
-from dotenv import load_dotenv
 import os
-from elevenlabs.client import ElevenLabs
-import numpy as np
-from pydub import AudioSegment
-import io
+from dotenv import load_dotenv
+from ai_service import AIService
+from elevenlabs_output import ElevenLabsOutput
 
 # Load environment variables
 load_dotenv()
@@ -24,7 +21,7 @@ class ConversationBuffer:
         self.current_phase = "rapport"  # Track conversation phase
         self.last_analysis_time = time.time()  # Initialize with current time
         self.MIN_ANALYSIS_INTERVAL = 5.0  # Increase to 5 seconds
-        self.client = AsyncOpenAI(api_key=os.getenv('OPENAI_API_KEY'))
+        self.ai_service = AIService(api_key=os.getenv('GROQ_API_KEY'))
         self.phase_progress = {
             "rapport": 0,
             "interest": 0,
@@ -44,19 +41,20 @@ class ConversationBuffer:
         self.current_thread = None
         self.thread_start_time = None
         self.thread_timeout = 10.0  # Seconds before a thread is considered complete
-        self.response_in_progress = False  # Add this flag
+        self.response_in_progress = False
         self.conversation_state = {
             "stage": "initial",
             "rapport_level": 0.0,
             "resistance_signals": [],
             "positive_signals": [],
             "last_strategy": None,
-            "successful_angles": []
+            "successful_angles": [],
+            "progress": 0
         }
         self.conversation_history = []
         
         # Remove the async initialization
-        # We'll call it explicitly from STT.py
+        # We'll call it explicitly from main.py
 
     def add_partial(self, text: str, speaker: str):
         """
@@ -75,7 +73,7 @@ class ConversationBuffer:
             "text": text,
             "timestamp": time.time()
         })
-    
+
     def add_final(self, text: str, speaker: str):
         """
         Add final transcript and potentially trigger analysis.
@@ -111,7 +109,7 @@ class ConversationBuffer:
         asyncio.create_task(self._check_and_analyze())
 
         print(f"Added final transcript: '{text}' from Speaker: {speaker}")
-    
+
     async def _check_and_analyze(self):
         """Checks if we should intervene and analyzes if needed"""
         if self.response_in_progress:
@@ -129,7 +127,7 @@ class ConversationBuffer:
             finally:
                 self.response_in_progress = False
                 self.last_analysis_time = time.time()
-    
+
     async def analyze_conversation(self):
         """Analyzes conversation and outputs audio response"""
         print("\n=== CONVERSATION ANALYSIS DEBUG ===")
@@ -137,42 +135,36 @@ class ConversationBuffer:
         print(f"Last analysis: {time.time() - self.last_analysis_time:.2f}s ago")
         
         if self.current_thread:
-            system_content = f"""You are a strategic conversation architect helping achieve: {self.goal}
-            Current stage: {self.conversation_state['stage']}
-            Rapport level: {self.conversation_state['rapport_level']}
-            Previous successful angles: {', '.join(self.conversation_state['successful_angles'])}
-
-            Conversation goal: {self.goal}
-            Speaking with: {self.audience}
-            Last strategy used: {self.conversation_state['last_strategy']}
-
-            Think like a master strategist:
-            1. What subtle psychological triggers are present?
-            2. Which indirect path leads to the goal?
-            3. How can we use previous successful angles?
-
-            Give ONE precise tactical suggestion.
-            Format: "Say/Ask: [your suggestion]"
-            Keep it natural and strategic."""
+            system_content = f"""You are helping achieve: {self.goal}
+            Target: {self.audience}
+            
+            Recent conversation:
+            {self._format_recent_context()}
+            
+            Give ONE natural response:
+            - Keep it casual
+            - No prefixes like "Start with" or "Try"
+            - Just the actual words to say
+            
+            Format: "[Progress:XX%] [your actual words]"
+            """
         else:
-            system_content = f"""You are a strategic conversation advisor helping achieve: {self.goal}
-            Think like a chess player - plan several moves ahead.
-            Starting phase: {self.current_phase}
+            recent = self._format_recent_context()
+            system_content = f"""You are an elite conversation strategist helping achieve: {self.goal}
+            Current progress: {self.conversation_state.get('progress', 0)}%
             
-            Consider:
-            1. What opening creates the right emotional state?
-            2. Which conversation path has highest success probability?
-            3. How to maintain natural flow while steering toward goal?
+            Give TWO moves:
+            1. How to open naturally
+            2. What to transition to next
             
-            Give ONE precise tactical suggestion.
-            Format: "Say/Ask: [your suggestion]"
-            Keep it natural and subtle."""
+            Format: "Start with [opener], then lead to [next move]"
+            Keep under 15 words total."""
         
         # Prepare messages for AI
         messages = [
             {"role": "system", "content": system_content}
         ]
-    
+
         # Add recent context
         recent_context = [msg for msg in self.context[-5:] if msg["type"] == "final"]
         print("\nRecent context:")
@@ -182,10 +174,20 @@ class ConversationBuffer:
                 "role": "user",
                 "content": f"[{msg['speaker']}] {msg['text']}"
             })
-    
-        response = await self.get_ai_response(messages)
+
+        response = await self.ai_service.get_ai_response(messages)
         if response:
+            # Extract progress if provided
+            if "[Progress:" in response:
+                try:
+                    progress = int(response.split("[Progress:")[1].split("%]")[0])
+                    self.conversation_state["progress"] = progress
+                    response = response.split("]")[1].strip()
+                except:
+                    pass
+                    
             print(f"\nAI Response: '{response}'")
+            print(f"Progress toward goal: {self.conversation_state.get('progress', 0)}%")
             if not self.current_thread or self._is_new_topic(response):
                 self.current_thread = response
                 self.thread_start_time = time.time()
@@ -193,6 +195,15 @@ class ConversationBuffer:
             else:
                 # Continue the existing thread
                 print(f"Continuing existing thread: '{self.current_thread}'")
+            
+            # Store bot's response in context
+            self.context.append({
+                "type": "final",
+                "speaker": "BOT",
+                "text": response,
+                "timestamp": time.time(),
+                "is_bot_response": True
+            })
             
             print(f"\n[AI COACH] 🎯 {response}")
             self.audio_output.speak(response, self.audio_system)
@@ -206,22 +217,27 @@ class ConversationBuffer:
         print(f"Goal: {self.goal}")
         print(f"Speaking with: {self.audience}")
         
-        system_content = f"""You are a strategic conversation advisor helping achieve: {self.goal}
-        Think like a chess player - plan several moves ahead.
-        Starting phase: {self.current_phase}
+        system_content = f"""You are helping achieve: {self.goal}
+        Target: {self.audience}
         
-        Give ONE opening line that:
-        1. Sets the right tone for this specific {self.audience}
-        2. Opens a clear path to the goal: {self.goal}
-        3. Feels natural but purposeful
+        Give THREE things:
+        1. A natural opening topic (something casual)
+        2. How to naturally transition to your goal
+        3. Key signals to watch for
         
-        Format: "Say/Ask: [your suggestion]"
-        Keep it under 15 words.
+        Format:
+        Start: "[casual topic to open with]"
+        Lead to: "[how to naturally bring up your goal]"
+        Watch for: "[2-3 signals that show they're receptive]"
         
-        Debug: Show your strategic reasoning after the suggestion."""
+        Example:
+        Start: "Weekend plans or recent Netflix shows"
+        Lead to: "Mention your tight schedule, see if they offer help"
+        Watch for: "They mention free time, offer help, share similar stress"
+        """
         
         messages = [{"role": "system", "content": system_content}]
-        opening_suggestion = await self.get_ai_response(messages)
+        opening_suggestion = await self.ai_service.get_ai_response(messages)
         
         if opening_suggestion:
             print("\n=== CONVERSATION STARTER ===")
@@ -231,30 +247,8 @@ class ConversationBuffer:
             self.audio_output.speak(opening_suggestion, self.audio_system)
 
     async def get_ai_response(self, messages: List[Dict[str, str]]) -> str:
-        try:
-            stream = await self.client.chat.completions.create(
-                model="gpt-4o",
-                messages=messages,
-                max_tokens=20,
-                temperature=0.7,
-                presence_penalty=0.6,
-                stream=True
-            )
-            
-            collected_message = ""
-            async for chunk in stream:
-                if chunk.choices[0].delta.content:
-                    word = chunk.choices[0].delta.content
-                    collected_message += word
-                    
-            # Clean up response to be more coach-like
-            response = collected_message.strip()
-            if response.startswith('['):
-                response = response.split(']')[-1].strip()
-            return response
-        except Exception as e:
-            print(f"OpenAI API error: {e}")
-            return ""
+        """Wrapper for AIService to get responses"""
+        return await self.ai_service.get_ai_response(messages)
 
     async def should_intervene(self) -> bool:
         """Determines if AI should intervene based on conversation state"""
@@ -308,112 +302,32 @@ class ConversationBuffer:
         
         return should_trigger
 
-    def _is_related_to_thread(self, utterance: str, thread: str) -> bool:
-        """Check if the utterance is related to current conversation thread"""
-        # Simple keyword matching for now
-        thread_keywords = set(thread.lower().split())
-        utterance_keywords = set(utterance.lower().split())
-        return len(thread_keywords.intersection(utterance_keywords)) > 0
-
     def _is_new_topic(self, utterance: str) -> bool:
         """Detect if utterance introduces a new conversation topic"""
         topic_indicators = ["what about", "speaking of", "by the way", "anyway", "so"]
         return any(indicator in utterance.lower() for indicator in topic_indicators)
 
-    def _check_rapport_signals(self, recent_msgs):
-        """Track rapport building progress"""
-        rapport_signals = {
-            "shared_laughter": any("haha" in msg["text"].lower() for msg in recent_msgs),
-            "agreement": any(word in msg["text"].lower() for msg in recent_msgs 
-                           for word in ["yeah", "yes", "agree", "true"]),
-            "questions_asked": sum("?" in msg["text"] for msg in recent_msgs),
-            "back_and_forth": len(set(msg["speaker"] for msg in recent_msgs)) > 1
-        }
-        
-        # Update rapport progress
-        rapport_score = sum(rapport_signals.values()) / len(rapport_signals)
-        self.phase_progress["rapport"] = min(1.0, self.phase_progress["rapport"] + rapport_score * 0.2)
-        
-        # Move to next phase if rapport is strong
-        if self.phase_progress["rapport"] > 0.8:
-            self.current_phase = "interest"
-
-    def _format_previous_suggestions(self) -> str:
-        """Format recent AI suggestions for context"""
-        if not self.ai_suggestions:
-            return "No previous suggestions."
-            
-        recent_suggestions = self.ai_suggestions[-3:]  # Last 3 suggestions
-        formatted = "\n".join([
-            f"- '{s['suggestion']}' (in response to: '{s['context']}')"
-            for s in recent_suggestions
-        ])
-        return formatted 
-
     async def start_conversation(self):
         """Starts the conversation with strategic opening"""
-        # Use existing strategic prompt (from lines 158-169)
-        system_content = f"""You are a strategic conversation advisor helping achieve: {self.goal}
-        Think like a chess player - plan several moves ahead.
-        Starting phase: {self.current_phase}
-        
-        Consider:
-        1. What opening creates the right emotional state?
-        2. Which conversation path has highest success probability?
-        3. How to maintain natural flow while steering toward goal?
-        
-        Give ONE precise tactical suggestion.
-        Format: "Say/Ask: [your suggestion]"
-        Keep it natural and subtle."""
-        
-        messages = [{"role": "system", "content": system_content}]
-        opening_suggestion = await self.get_ai_response(messages)
-        
-        if opening_suggestion:
-            print("\n=== CONVERSATION STARTER ===")
-            print(f"🎯 {opening_suggestion}")
-            self.audio_output.speak(opening_suggestion, self.audio_system)
+        await self.initialize_conversation() 
 
-class ElevenLabsOutput:
-    def __init__(self):
-        self.api_key = os.getenv('ELEVENLABS_API_KEY')
-        if not self.api_key:
-            raise ValueError("ELEVENLABS_API_KEY not found in environment variables")
-        self.client = ElevenLabs(api_key=self.api_key)
-
-    def speak(self, text, audio_system):
-        try:
-            print(f"\n[SPEAKING] {text}")
-            
-            # Get audio bytes using the correct method signature
-            audio_bytes = self.client.generate(
-                text=text,
-                voice="Rachel",  # Using voice name instead of ID
-                model="eleven_multilingual_v2"
-            )
-            
-            # Convert generator to bytes
-            audio_data = b''.join(chunk for chunk in audio_bytes)
-            
-            # Create BytesIO object for AudioSegment processing
-            fp = io.BytesIO(audio_data)
-            
-            # Process audio
-            audio_segment = AudioSegment.from_mp3(fp)
-            audio_segment = audio_segment.set_frame_rate(48000)
-            audio_segment = audio_segment.set_channels(1)
-            audio_segment = audio_segment.set_sample_width(4)
-            
-            # Reduce volume and add fades
-            audio_segment = audio_segment - 30
-            audio_segment = audio_segment.fade_in(50).fade_out(50)
-            
-            # Normalize
-            normalized = np.array(audio_segment.get_array_of_samples()).astype(np.float32)
-            normalized = normalized / np.max(np.abs(normalized))
-            
-            # Play through existing audio system
-            audio_system.output_stream.write(normalized.tobytes())
-            
-        except Exception as e:
-            print(f"Error with ElevenLabs: {e}")
+    def _format_recent_context(self) -> str:
+        """Format recent context for AI prompt"""
+        recent = [msg for msg in self.context[-5:] if msg["type"] == "final"]
+        
+        # Separate human messages from bot responses
+        human_messages = []
+        bot_responses = []
+        
+        for msg in recent:
+            if msg.get("is_bot_response", False):
+                bot_responses.append(f"BOT: {msg['text']}")
+            else:
+                human_messages.append(f"{msg['speaker']}: {msg['text']}")
+                
+        context = "CONVERSATION:\n"
+        context += "\n".join(human_messages)
+        context += "\n\nPREVIOUS BOT RESPONSES:\n"
+        context += "\n".join(bot_responses)
+        
+        return context 
