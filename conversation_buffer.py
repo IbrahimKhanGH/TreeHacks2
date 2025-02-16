@@ -18,7 +18,7 @@ class ConversationBuffer:
         self.goal = goal
         self.audience = audience
         self.context = []
-        self.current_phase = "rapport"  # Track conversation phase
+        self.current_phase = "greeting"
         self.last_analysis_time = time.time()  # Initialize with current time
         self.MIN_ANALYSIS_INTERVAL = 5.0  # Increase to 5 seconds
         self.ai_service = AIService(api_key=os.getenv('GROQ_API_KEY'))
@@ -52,6 +52,34 @@ class ConversationBuffer:
             "progress": 0
         }
         self.conversation_history = []
+        self.conversation_phases = {
+            "greeting": {
+                "complete": False,
+                "triggers": ["hi", "hey", "hello", "how's it going"],
+                "min_exchanges": 2  # Need at least 2 back-and-forth
+            },
+            "rapport": {
+                "complete": False,
+                "triggers": ["weekend", "weather", "plans", "been up to"],
+                "min_exchanges": 3
+            },
+            "interest": {
+                "complete": False,
+                "triggers": ["interesting", "tell me more", "what about you"],
+                "min_exchanges": 2
+            },
+            "transition": {
+                "complete": False,
+                "triggers": ["speaking of", "by the way", "actually"],
+                "min_exchanges": 1
+            },
+            "goal": {
+                "complete": False,
+                "triggers": [],  # Custom based on goal
+                "min_exchanges": 2
+            }
+        }
+        self.exchanges_in_phase = 0
         
         # Remove the async initialization
         # We'll call it explicitly from main.py
@@ -251,56 +279,30 @@ class ConversationBuffer:
         return await self.ai_service.get_ai_response(messages)
 
     async def should_intervene(self) -> bool:
-        """Determines if AI should intervene based on conversation state"""
+        """Determines if AI should intervene based on conversation phase"""
+        print("\n=== INTERVENTION CHECK ===")
+        
         recent_msgs = [msg for msg in self.context[-3:] if msg["type"] == "final"]
-        
-        print("\n=== INTERVENTION CHECK DEBUG ===")
-        print(f"Last analysis time: {time.time() - self.last_analysis_time:.2f}s ago")
-        print(f"Current thread: {self.current_thread}")
-        if self.current_thread:
-            thread_age = time.time() - self.thread_start_time
-            print(f"Thread age: {thread_age:.2f}s / {self.thread_timeout:.2f}s timeout")
-            if thread_age > self.thread_timeout:
-                print("DEBUG: Thread has timed out, clearing current thread.")
-                self.current_thread = None
-        
         if not recent_msgs:
-            print("No recent messages, skipping intervention")
             return False
-        
-        time_since_last = time.time() - self.last_analysis_time
-        if time_since_last < self.MIN_ANALYSIS_INTERVAL:
-            print(f"DEBUG: Too soon since last analysis ({time_since_last:.2f}s < {self.MIN_ANALYSIS_INTERVAL}s)")
-            return False
-        
+            
         current_utterance = " ".join([msg["text"] for msg in recent_msgs])
-        print(f"\nDEBUG: Current utterance: '{current_utterance}'")
+        print(f"\nPhase: {self.current_phase} (Exchanges: {self.exchanges_in_phase})")
         
-        # Enhanced triggers including conversation stall and new speaker
-        triggers = {
-            "new_topic": self._is_new_topic(current_utterance),
-            "question_asked": "?" in current_utterance,  # Removed thread dependency
-            "greeting": any(word in current_utterance.lower() for word in ["hello", "hi", "hey", "what's up"]),
-            "conversation_stall": len(recent_msgs) >= 2 and 
-                                  (time.time() - recent_msgs[-1]["timestamp"] > 3.0),
-            "new_speaker": len(set(msg["speaker"] for msg in recent_msgs)) > 1
-        }
-        
-        print("DEBUG: Trigger states:", triggers)
-        
-        # Prioritize certain triggers
-        should_trigger = (
-            triggers["question_asked"] or
-            triggers["new_topic"] or
-            triggers["greeting"] or
-            triggers["conversation_stall"] or
-            triggers["new_speaker"]
+        # Phase-specific triggers
+        phase = self.conversation_phases[self.current_phase]
+        phase_complete = (
+            self.exchanges_in_phase >= phase["min_exchanges"] and
+            any(trigger in current_utterance.lower() for trigger in phase["triggers"])
         )
         
-        print(f"\nFinal decision: {should_trigger}")
-        print("=" * 50)
-        
-        return should_trigger
+        if phase_complete:
+            self.current_phase = self._get_next_phase()
+            self.exchanges_in_phase = 0
+            return True
+            
+        self.exchanges_in_phase += 1
+        return False
 
     def _is_new_topic(self, utterance: str) -> bool:
         """Detect if utterance introduces a new conversation topic"""
@@ -331,3 +333,20 @@ class ConversationBuffer:
         context += "\n".join(bot_responses)
         
         return context 
+
+    def _get_next_phase(self):
+        """Determines the next conversation phase"""
+        current_phase = self.current_phase
+        next_phase = None
+        for phase, details in self.conversation_phases.items():
+            if not details["complete"]:
+                next_phase = phase
+                break
+        if next_phase:
+            self.conversation_phases[next_phase]["complete"] = True
+        else:
+            # Reset all phases if no more are incomplete
+            for phase in self.conversation_phases.values():
+                phase["complete"] = False
+            next_phase = "greeting"
+        return next_phase
