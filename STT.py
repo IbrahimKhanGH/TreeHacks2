@@ -7,9 +7,17 @@ import io
 from speechmatics.models import ConnectionSettings, TranscriptionConfig, AudioSettings
 from speechmatics.client import WebsocketClient
 from pydub import AudioSegment
+from ai_handler import ConversationBuffer
+from dotenv import load_dotenv
+import os
+import asyncio
+import time
+
+# Load environment variables
+load_dotenv()
 
 # API Configuration
-API_KEY = "REDACTED"
+API_KEY = os.getenv('SPEECHMATICS_API_KEY')
 LANGUAGE = "en"
 
 # Audio Configuration Constants
@@ -177,30 +185,47 @@ class AudioSystem:
             print(f"Error reading from input stream: {e}")
             return b''
 
-def print_transcript(msg, audio_system):
-    """
-    Processes transcription messages and triggers responses.
+def print_transcript(msg, audio_system, conversation):
+    # Check if this is a final transcript
+    is_final = msg.get('message') == 'AddTranscript'
     
-    Args:
-        msg (dict): Message from Speechmatics containing transcript
-        audio_system (AudioSystem): System for audio I/O
-    """
+    # Get results array
+    results = msg.get('results', [])
     metadata = msg.get('metadata', {})
     transcript = metadata.get('transcript', '').strip()
-    speaker = metadata.get('speaker', '')
     
-    if transcript:
-        # Format speaker label if available
-        speaker_label = f"[SPEAKER {speaker}]" if speaker else "[FINAL]"
-        print(f"\n{speaker_label} {transcript}")
+    if not transcript:
+        return
         
-        # Trigger detection
-        if "assistant" in transcript.lower():
-            response = "I heard you! How can I help?"
-            audio_system.speak(response)
+    # Get speaker from the first word's alternatives
+    speaker = 'UU'
+    if results and results[0].get('alternatives'):
+        speaker = results[0]['alternatives'][0].get('speaker', 'UU')
+    
+    # Handle partial transcripts
+    if not is_final:
+        print(f"\nPartial: {transcript}")
+        return
+        
+    # For final transcripts, process each word to ensure correct speaker
+    final_text = transcript
+    if results:
+        # Get speaker from the last word (more accurate for the complete phrase)
+        speaker = results[-1]['alternatives'][0].get('speaker', 'UU')
+        
+    # Print finals with speaker info
+    print(f"\n[FINAL] [{speaker}] {final_text}")
+    
+    # Process finals for AI analysis
+    if speaker != 'UU':  # Only process if we have a valid speaker
+        conversation.add_final(final_text, speaker)
 
 def main():
     """Main program entry point"""
+    # Get the conversation goal
+    goal = input("What's your goal for this conversation? ")
+    conversation = ConversationBuffer(goal=goal)
+    
     audio_system = AudioSystem()
     
     ws = WebsocketClient(
@@ -210,30 +235,25 @@ def main():
         )
     )
 
-    # Event handlers with speaker detection
+    # Fix the event handlers
     ws.add_event_handler(
         event_name=speechmatics.models.ServerMessageType.AddPartialTranscript,
-        event_handler=lambda msg: print(
-            f"\rPartial: {msg.get('metadata', {}).get('transcript', '')}", 
-            end='', 
-            flush=True
-        )
+        event_handler=lambda msg: print_transcript(msg, audio_system, conversation)
     )
     
     ws.add_event_handler(
         event_name=speechmatics.models.ServerMessageType.AddTranscript,
-        event_handler=lambda msg: print_transcript(msg, audio_system)
+        event_handler=lambda msg: print_transcript(msg, audio_system, conversation)
     )
 
-    # Configuration with speaker diarization
+    # Configuration with speaker diarization for Real-Time Transcription
     config = TranscriptionConfig(
         language=LANGUAGE,
         enable_partials=True,
-        max_delay=2,
+        max_delay=1.0,
         operating_point="enhanced",
-        diarization="speaker",  # Enable speaker detection
-        diarization_config={
-            "min_speakers": 1,
+        diarization="speaker",
+        speaker_diarization_config={
             "max_speakers": 2
         }
     )
